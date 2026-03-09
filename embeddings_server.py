@@ -1,9 +1,11 @@
 from contextlib import asynccontextmanager
-from typing import List, Literal, Optional
+from typing import Any, List, Literal, Optional
 
 import torch
 from fastapi import FastAPI, HTTPException
+from packaging import version
 from pydantic import BaseModel, Field
+import transformers
 from transformers import AutoModel
 
 MODEL_NAME = "jinaai/jina-embeddings-v4"
@@ -11,6 +13,36 @@ ALLOWED_TRUNCATE_DIMS = {128, 256, 512, 1024, 2048}
 
 model = None
 device = "cpu"
+
+
+def normalize_embeddings(raw_embeddings: Any) -> List[List[float]]:
+    """Normalize model output to List[List[float]] for JSON response."""
+    if isinstance(raw_embeddings, torch.Tensor):
+        normalized = raw_embeddings.detach().cpu().tolist()
+    elif hasattr(raw_embeddings, "tolist"):
+        normalized = raw_embeddings.tolist()
+    else:
+        normalized = raw_embeddings
+
+    if not isinstance(normalized, list):
+        raise TypeError(f"Unsupported embedding type: {type(raw_embeddings)}")
+
+    # Handle a single vector returned as List[float].
+    if not normalized or isinstance(normalized[0], (int, float)):
+        return [normalized]
+
+    output: List[List[float]] = []
+    for emb in normalized:
+        if isinstance(emb, torch.Tensor):
+            output.append(emb.detach().cpu().tolist())
+        elif hasattr(emb, "tolist"):
+            output.append(emb.tolist())
+        elif isinstance(emb, list):
+            output.append(emb)
+        else:
+            raise TypeError(f"Unsupported inner embedding type: {type(emb)}")
+
+    return output
 
 
 class EmbedRequest(BaseModel):
@@ -32,13 +64,20 @@ async def lifespan(_: FastAPI):
     global model, device
     print("Loading model... (first run may take several minutes)")
 
+    current_tf = version.parse(transformers.__version__)
+    if current_tf.major >= 5:
+        raise RuntimeError(
+            "transformers>=5 is not compatible with jina-embeddings-v4 remote code yet. "
+            "Install a 4.x version: pip install \"transformers>=4.52.0,<5\""
+        )
+
     device = "cuda" if torch.cuda.is_available() else "cpu"
     dtype = torch.float16 if device == "cuda" else torch.float32
 
     model = AutoModel.from_pretrained(
         MODEL_NAME,
         trust_remote_code=True,
-        torch_dtype=dtype,
+        dtype=dtype,
     )
     model.to(device)
     model.eval()
@@ -81,11 +120,7 @@ async def create_embeddings(req: EmbedRequest):
         with torch.no_grad():
             embeddings = model.encode_text(**kwargs)
 
-        # `encode_text` may return a tensor or ndarray.
-        if isinstance(embeddings, torch.Tensor):
-            embeddings_list = embeddings.detach().cpu().tolist()
-        else:
-            embeddings_list = embeddings.tolist()
+        embeddings_list = normalize_embeddings(embeddings)
 
         data = [
             {"object": "embedding", "index": i, "embedding": emb}
