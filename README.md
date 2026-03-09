@@ -16,6 +16,12 @@ Optional (GPU speed-up, Linux only in many environments):
 pip install flash-attn --no-build-isolation
 ```
 
+If you already installed `transformers==5.x`, downgrade to a compatible release:
+
+```bash
+pip install --upgrade --force-reinstall "transformers>=4.52.0,<5"
+```
+
 ## 2) Run
 
 ```bash
@@ -46,3 +52,23 @@ curl -X POST http://localhost:8080/v1/embeddings \
 
 - `POST /v1/embeddings`
 - `GET /health`
+
+## Troubleshooting
+
+- `ImportError: ... requests`:
+
+```bash
+pip install requests
+```
+
+- `ImportError: cannot import name 'SlidingWindowCache'`:
+
+```bash
+pip install --upgrade --force-reinstall "transformers>=4.52.0,<5"
+```
+
+- `WinError 10048` / port already in use:
+
+```bash
+uvicorn embeddings_server:app --host 0.0.0.0 --port 8081
+```
